@@ -1,0 +1,93 @@
+# ⬅️ خلية واحدة فقط: ارفع index.html + ملف Excel ثم نزّل index_embedded.html
+!pip -q install openpyxl
+
+from google.colab import files
+import json, re, os
+from openpyxl import load_workbook
+
+def clean_phone(v):
+    if v is None: return ""
+    s = str(v).strip()
+    if s.lower() in ("nan","none","null"): return ""
+    if s.endswith(".0"): s = s[:-2]
+    return s
+
+print("↗️ ارفع ملف الصفحة index.html")
+up1 = files.upload()  # اختَر index.html
+html_in = [k for k in up1.keys() if k.lower().endswith((".html",".htm"))][0]
+
+print("↗️ ارفع ملف الشبكة Excel (.xlsx)")
+up2 = files.upload()  # اختَر ملف الإكسل
+xlsx_in = [k for k in up2.keys() if k.lower().endswith(".xlsx")][0]
+
+# --- اقرأ الإكسل وحوّله لسجلّات ---
+wb = load_workbook(xlsx_in, data_only=True)
+ws = wb["network_data"] if "network_data" in wb.sheetnames else wb[wb.sheetnames[0]]
+
+headers = [str(c.value).strip() if c.value else "" for c in next(ws.iter_rows(min_row=1, max_row=1))]
+def idx(name): return headers.indexOf(name) if hasattr(headers,'indexOf') else (headers.index(name) if name in headers else -1)
+
+# اسم العمود الخاص بالاسم
+name_col = "اسم مقدم الخدمة" if "اسم مقدم الخدمة" in headers else ("مقدم الخدمة" if "مقدم الخدمة" in headers else None)
+if not name_col:
+    raise ValueError("لم يتم العثور على عمود الاسم (اسم مقدم الخدمة/مقدم الخدمة).")
+
+def getval(row, i): 
+    return (str(row[i]).strip() if (i>=0 and row[i] is not None) else "")
+
+idx_map = {
+    "المنطقة": headers.index("المنطقة") if "المنطقة" in headers else -1,
+    "التخصص الرئيسي": headers.index("التخصص الرئيسي") if "التخصص الرئيسي" in headers else -1,
+    "التخصص الفرعي": headers.index("التخصص الفرعي") if "التخصص الفرعي" in headers else -1,
+    name_col: headers.index(name_col) if name_col in headers else -1,
+    "عنوان مقدم الخدمة": headers.index("عنوان مقدم الخدمة") if "عنوان مقدم الخدمة" in headers else -1,
+}
+tel_idx = [headers.index(c) if c in headers else -1 for c in ["Telephone1","Telephone2","Telephone3","Telephone4"]]
+hot_idx = headers.index("Hotline") if "Hotline" in headers else -1
+
+records = []
+for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+    if not getval(row, idx_map["المنطقة"]) or not getval(row, idx_map[name_col]): 
+        continue
+    phones = [clean_phone(row[i]) for i in tel_idx if i>=0]
+    phones = [p for p in phones if p and p!="0"]
+    hotline = clean_phone(row[hot_idx]) if hot_idx>=0 else None
+    hotline = hotline if hotline and hotline!="0" else None
+    records.append({
+        "governorate": getval(row, idx_map["المنطقة"]),
+        "provider_type": getval(row, idx_map["التخصص الرئيسي"]),
+        "specialty_sub": getval(row, idx_map["التخصص الفرعي"]),
+        "name": getval(row, idx_map[name_col]),
+        "address": getval(row, idx_map["عنوان مقدم الخدمة"]),
+        "phones": phones,
+        "hotline": hotline,
+        "id": f"row-{r_i-2}"
+    })
+
+embedded_json = json.dumps(records, ensure_ascii=False, separators=(",",":"))
+
+# --- دمج البيانات داخل الـ HTML ---
+with open(html_in, "r", encoding="utf-8") as f:
+    html = f.read()
+
+embed_block = f"""
+<!-- ===== Embedded Medical Network Data (inline) ===== -->
+<script id="network-data" type="application/json">{embedded_json}</script>
+<script>
+  function getEmbeddedNetworkData(){{
+    try {{ return JSON.parse(document.getElementById('network-data').textContent); }}
+    catch(e){{ console.error('Parse error', e); return []; }}
+  }}
+</script>
+"""
+
+out_html = re.sub(r"</body>\s*</html>\s*$", embed_block + "\n</body>\n</html>", html, flags=re.S|re.I)
+if out_html == html:  # لو مفيش </body></html> في الآخر، ضيف البلوك آخر الملف
+    out_html = html + "\n" + embed_block
+
+html_out = "index_embedded.html"
+with open(html_out, "w", encoding="utf-8") as f:
+    f.write(out_html)
+
+files.download(html_out)
+print(f"✅ تم الإنشاء والتنزيل: {html_out} — السجلات: {len(records)}")
