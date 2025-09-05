@@ -1,0 +1,88 @@
+# Install
+!pip -q install openpyxl
+
+# Upload
+from google.colab import files
+uploaded = files.upload()
+excel_filename = list(uploaded.keys())[0]
+
+# Convert (no pandas needed)
+import json, csv, zipfile, os
+from openpyxl import load_workbook
+
+def clean_phone(v):
+    s = str(v).strip()
+    if s.lower() in ("nan","none","null"): return ""
+    if s.endswith(".0"): s = s[:-2]
+    return s
+
+wb = load_workbook(excel_filename, data_only=True)
+ws = wb["network_data"] if "network_data" in wb.sheetnames else wb[wb.sheetnames[0]]
+
+# اقرأ عناوين الأعمدة من أول صف
+headers = [str(c.value).strip() if c.value is not None else "" for c in next(ws.iter_rows(min_row=1, max_row=1))]
+def idx(name):
+    return headers.index(name) if name in headers else -1
+
+name_col = "اسم مقدم الخدمة" if "اسم مقدم الخدمة" in headers else ("مقدم الخدمة" if "مقدم الخدمة" in headers else None)
+if not name_col: raise ValueError("لم يتم العثور على عمود الاسم (اسم مقدم الخدمة/مقدم الخدمة).")
+
+col_map = {
+    "المنطقة":"governorate",
+    "التخصص الرئيسي":"provider_type",
+    "التخصص الفرعي":"specialty_sub",
+    name_col:"name",
+    "عنوان مقدم الخدمة":"address",
+}
+idx_map = {k: idx(k) for k in col_map.keys()}
+tel_idx = [idx("Telephone1"), idx("Telephone2"), idx("Telephone3"), idx("Telephone4")]
+hot_idx = idx("Hotline")
+
+records = []
+for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+    get = lambda i: (str(row[i]).strip() if (i >= 0 and row[i] is not None) else "")
+    if get(idx_map["المنطقة"]) == "" or get(idx_map[name_col]) == "": 
+        continue
+
+    phones = []
+    for i in tel_idx:
+        p = clean_phone(row[i] if (i >= 0) else "")
+        if p and p != "0": phones.append(p)
+    hotline = clean_phone(row[hot_idx] if (hot_idx >= 0) else "")
+    hotline = hotline if hotline and hotline != "0" else None
+
+    rec = {
+        "governorate": get(idx_map["المنطقة"]),
+        "provider_type": get(idx_map["التخصص الرئيسي"]),
+        "specialty_sub": get(idx_map["التخصص الفرعي"]),
+        "name": get(idx_map[name_col]),
+        "address": get(idx_map["عنوان مقدم الخدمة"]),
+        "phones": phones,
+        "hotline": hotline,
+        "id": f"row-{r_i-2}",
+    }
+    records.append(rec)
+
+# Save outputs
+with open("network_data.json","w",encoding="utf-8") as f:
+    json.dump(records,f,ensure_ascii=False,indent=2)
+with open("network_data.min.json","w",encoding="utf-8") as f:
+    json.dump(records,f,ensure_ascii=False,separators=(",",":"))
+
+# CSV بدون pandas
+with open("network_data.csv","w",encoding="utf-8-sig", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["governorate","provider_type","specialty_sub","name","address","phones","hotline","id"])
+    for rec in records:
+        w.writerow([rec["governorate"], rec["provider_type"], rec["specialty_sub"],
+                    rec["name"], rec["address"], ";".join(rec["phones"]), 
+                    "" if rec["hotline"] is None else rec["hotline"], rec["id"]])
+
+# ZIP
+with zipfile.ZipFile("network_data_all.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
+    z.write("network_data.json")
+    z.write("network_data.min.json")
+    z.write("network_data.csv")
+
+from google.colab import files
+files.download("network_data_all.zip")
